@@ -98,7 +98,10 @@ class HermesToolParser(ToolParser):
                 name, arguments = function_call["name"], function_call["arguments"]
                 function_calls.append(FunctionCall(name=name, arguments=json.dumps(arguments, ensure_ascii=False)))
             except Exception as e:
-                logger.error(f"Failed to decode tool call: {e}")
+                if os.environ.get("VERL_VERBOSE_TOOL_PARSE_ERRORS", "0") == "1":
+                    logger.warning(f"Failed to decode tool call: {e}")
+                else:
+                    logger.debug(f"Failed to decode tool call: {e}")
 
         # remaing text exclude tool call tokens
         content = self.tool_call_regex.sub("", text)

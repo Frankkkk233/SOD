@@ -82,7 +82,8 @@ def get_custom_reward_fn(config: DictConfig) -> Optional[RawRewardFn]:
     if not hasattr(module, function_name):
         raise AttributeError(f"Reward function '{function_name}' not found in '{file_path}'.")
 
-    print(f"using customized reward function '{function_name}' from '{file_path}'")
+    if os.environ.get("VERL_VERBOSE_REWARD_INIT", "0") == "1":
+        print(f"using customized reward function '{function_name}' from '{file_path}'")
     raw_fn = getattr(module, function_name)
 
     reward_kwargs = dict(reward_fn_config.get("reward_kwargs", {}))

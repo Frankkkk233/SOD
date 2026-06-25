@@ -896,6 +896,7 @@ class RayPPOTrainer:
             epsilon = float(getattr(cfg, "stepwise_epsilon", 1e-6))
             delta = float(getattr(cfg, "stepwise_delta", 0.5))
             opd_coef = float(getattr(cfg, "stepwise_opd_coef", 1.0))
+            grpo_enable = bool(getattr(cfg, "grpo_enable", True))
 
             stepwise_weights, stepwise_log_info = compute_stepwise_opd_weights(
                 old_log_probs=batch.batch["old_log_probs"],
@@ -912,12 +913,15 @@ class RayPPOTrainer:
             # Weighted OPD signal: w_k * (ref_log_prob - old_log_probs) per token
             weighted_opd = opd_coef * stepwise_weights * raw_local_adv
 
-            # Total advantage: A_GRPO (broadcast to token dim) + weighted OPD
-            grpo_adv = batch.batch["advantages"]  # (bsz, seq_len) or (bsz,)
-            if grpo_adv.dim() == 1:
-                A_total_token = grpo_adv.unsqueeze(1) + weighted_opd
+            if grpo_enable:
+                # Total advantage: A_GRPO (broadcast to token dim) + weighted OPD
+                grpo_adv = batch.batch["advantages"]  # (bsz, seq_len) or (bsz,)
+                if grpo_adv.dim() == 1:
+                    A_total_token = grpo_adv.unsqueeze(1) + weighted_opd
+                else:
+                    A_total_token = grpo_adv + weighted_opd
             else:
-                A_total_token = grpo_adv + weighted_opd
+                A_total_token = weighted_opd
 
             batch.batch["advantages"] = A_total_token
             batch.meta_info.setdefault("token_kl_reg", {})
@@ -925,6 +929,7 @@ class RayPPOTrainer:
                 {
                     "stepwise_weights": stepwise_weights.detach().clone(),
                     "local_adv": raw_local_adv.detach().clone(),
+                    "grpo_enable": grpo_enable,
                 }
             )
         else:
@@ -938,6 +943,7 @@ class RayPPOTrainer:
                 return batch
 
             gamma = float(getattr(cfg, "gamma", 1.0))
+            grpo_enable = bool(getattr(cfg, "grpo_enable", True))
 
             A_total_token, beta_jk, local_adv_used = compute_total_advantage(
                 base_adv,
@@ -946,10 +952,16 @@ class RayPPOTrainer:
                 beta_min=beta_min,
                 beta_max=beta_max,
             )
+            if not grpo_enable:
+                A_total_token = beta_jk.unsqueeze(1) * local_adv_used
             batch.batch["advantages"] = A_total_token
             batch.meta_info.setdefault("token_kl_reg", {})
             batch.meta_info["token_kl_reg"].update(
-                {"beta_jk": beta_jk.detach().clone(), "local_adv": local_adv_used.detach().clone()}
+                {
+                    "beta_jk": beta_jk.detach().clone(),
+                    "local_adv": local_adv_used.detach().clone(),
+                    "grpo_enable": grpo_enable,
+                }
             )
         return batch
 
@@ -1005,8 +1017,29 @@ class RayPPOTrainer:
         sample_scores = []
         sample_turns = []
         sample_uids = []
+        running_acc = None
 
-        for test_data in self.val_dataloader:
+        def _validation_postfix(val_batch_idx, stage=None):
+            postfix = {
+                "batch": f"{val_batch_idx}/{len(self.val_dataloader)}",
+                "samples": len(sample_scores),
+            }
+            if stage is not None:
+                postfix["stage"] = stage
+            if sample_scores:
+                postfix["mean_score"] = f"{float(np.mean(sample_scores)):.4f}"
+            if running_acc is not None:
+                postfix["acc"] = f"{running_acc:.2%}"
+            return postfix
+
+        val_pbar = tqdm(
+            self.val_dataloader,
+            total=len(self.val_dataloader),
+            desc="Validation Progress",
+            leave=True,
+            dynamic_ncols=True,
+        )
+        for val_batch_idx, test_data in enumerate(val_pbar, start=1):
             test_batch = DataProto.from_single_dict(test_data)
 
             if "uid" not in test_batch.non_tensor_batch:
@@ -1044,7 +1077,7 @@ class RayPPOTrainer:
                 "validate": True,
                 "global_steps": self.global_steps,
             }
-            print(f"test_gen_batch meta info: {test_gen_batch.meta_info}")
+            val_pbar.set_postfix(_validation_postfix(val_batch_idx))
 
             # pad to be divisible by dp_size
             size_divisor = (
@@ -1061,7 +1094,7 @@ class RayPPOTrainer:
             # unpad
             test_output_gen_batch = unpad_dataproto(test_output_gen_batch_padded, pad_size=pad_size)
 
-            print("validation generation end")
+            val_pbar.set_postfix(_validation_postfix(val_batch_idx, stage="reward"))
 
             # Store generated outputs
             output_ids = test_output_gen_batch.batch["responses"]
@@ -1078,6 +1111,7 @@ class RayPPOTrainer:
             reward_tensor = result["reward_tensor"]
             scores = reward_tensor.sum(-1).cpu().tolist()
             sample_scores.extend(scores)
+            val_pbar.set_postfix(_validation_postfix(val_batch_idx))
 
             reward_extra_infos_dict["reward"].extend(scores)
             print(f"len reward_extra_infos_dict['reward']: {len(reward_extra_infos_dict['reward'])}")
@@ -1085,6 +1119,10 @@ class RayPPOTrainer:
                 for key, lst in result["reward_extra_info"].items():
                     reward_extra_infos_dict[key].extend(lst)
                     print(f"len reward_extra_infos_dict['{key}']: {len(reward_extra_infos_dict[key])}")
+            acc_values = reward_extra_infos_dict.get("acc", [])
+            if acc_values:
+                running_acc = float(np.mean([bool(x) for x in acc_values]))
+                val_pbar.set_postfix(_validation_postfix(val_batch_idx))
 
             # collect num_turns of each prompt
             if "__num_turns__" in test_batch.non_tensor_batch:

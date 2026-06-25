@@ -1,5 +1,5 @@
 #!/bin/bash
-set -x
+# set -x
 
 # ============================================================
 # SOD: Step-wise On-policy Distillation Training Script
@@ -18,22 +18,23 @@ HDFS_ROOT=${HDFS_ROOT:-$PWD}
 DATA_ROOT=${DATA_ROOT:-$PWD}
 
 # ---- Data Paths ----
-open_agent_rl=${OPEN_AGENT_RL:-<Your_RL_Training_Data_Path>}
-aime_2024=${AIME_2024:-<Your_AIME2024_Eval_Data_Path>}
-aime_2025=${AIME_2025:-<Your_AIME2025_Eval_Data_Path>}
+open_agent_rl=${OPEN_AGENT_RL:-/mnt/cephfs_home_yuhuan.liu/repo/SOD/data/Open-AgentRL-30K/Open-AgentRL-30K.parquet}
+aime_2024=${AIME_2024:-/mnt/cephfs_home_yuhuan.liu/repo/SOD/data/Open-AgentRL-Eval/aime2024/aime_2024_problems.parquet}
+aime_2025=${AIME_2025:-/mnt/cephfs_home_yuhuan.liu/repo/SOD/data/Open-AgentRL-Eval/aime2025/aime_2025_problems.parquet}
 
 # ---- Model Paths ----
 # Student: SFT checkpoint (HuggingFace format)
-student_model_path=${STUDENT_MODEL_PATH:-<Your_Student_Model_Path>}
+student_model_path=${STUDENT_MODEL_PATH:-/mnt/cephfs/data/stable/models/Qwen/Qwen3-1.7B}
 # Teacher: GRPO-optimized checkpoint (HuggingFace format)
-teacher_model_path=${TEACHER_MODEL_PATH:-<Your_Teacher_Model_Path>}
+teacher_model_path=${TEACHER_MODEL_PATH:-/mnt/cephfs_home_yuhuan.liu/repo/SOD/model/SOD-GRPO_teacher-4B}
 
 # ---- Tool Config ----
 tool_config_path=${TOOL_CONFIG_PATH:-recipe/demystify/sandbox_fusion_tool_config.yaml}
 
 # ---- Project Naming ----
 project_name=${PROJECT_NAME:-sod}
-experiment_name=${EXPERIMENT_NAME:-qwen3_1p7b_sod}
+experiment_name=${EXPERIMENT_NAME:-qwen3_1p7b_step_opd}
+export TENSORBOARD_DIR=/mnt/cephfs_processing/shared_tensorboard_log/yuhuan.liu/${project_name}/${experiment_name}
 
 default_local_dir=${DEFAULT_LOCAL_DIR:-./checkpoint/$experiment_name}
 
@@ -61,9 +62,10 @@ filter_groups_reward_std_threshold=0.0
 
 # ---- Step-wise Weighted OPD Parameters (SOD Core) ----
 # Enable the token_kl_reg module (required for OPD)
-token_kl_reg_enable=True
+token_kl_reg_enable=true
 # Enable step-wise mode
-stepwise_enable=True
+stepwise_enable=true
+grpo_enable=false
 # epsilon: numerical stability for d_k ratio computation (Eq. 7)
 stepwise_epsilon=1e-6
 # delta: upper bound offset, w_k <= 1 + delta (Eq. 7)
@@ -88,7 +90,8 @@ n_resp_per_prompt_val=32
 
 infer_tp=4
 train_sp=4
-offload=False
+offload=${FSDP_OFFLOAD:-False}
+gpu_memory_utilization=${GPU_MEMORY_UTIL:-0.65}
 
 actor_max_token_len_per_gpu=$(((max_prompt_length + max_response_length) * 1))
 log_prob_max_token_len_per_gpu=$((actor_max_token_len_per_gpu * 4))
@@ -109,6 +112,7 @@ python3 -m verl.trainer.main_ppo \
     +algorithm.token_kl_reg.stepwise_epsilon=$stepwise_epsilon \
     +algorithm.token_kl_reg.stepwise_delta=$stepwise_delta \
     +algorithm.token_kl_reg.stepwise_opd_coef=$stepwise_opd_coef \
+    +algorithm.token_kl_reg.grpo_enable=$grpo_enable \
     data.train_files="$train_files" \
     data.val_files="$test_files" \
     data.return_raw_chat=True \
@@ -147,7 +151,7 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.rollout.multi_turn.max_assistant_turns=$max_turns \
     actor_rollout_ref.rollout.multi_turn.tool_config_path=$tool_config_path \
     actor_rollout_ref.rollout.multi_turn.format=hermes \
-    actor_rollout_ref.rollout.gpu_memory_utilization=0.75 \
+    actor_rollout_ref.rollout.gpu_memory_utilization=$gpu_memory_utilization \
     actor_rollout_ref.rollout.n=$n_resp_per_prompt \
     actor_rollout_ref.rollout.val_kwargs.top_p=0.6 \
     actor_rollout_ref.rollout.val_kwargs.temperature=1.0 \
@@ -158,7 +162,7 @@ python3 -m verl.trainer.main_ppo \
     +reward_model.reward_kwargs.overlong_buffer_cfg.penalty_factor=$overlong_penalty_factor \
     +reward_model.reward_kwargs.overlong_buffer_cfg.log=false \
     +reward_model.reward_kwargs.max_resp_len=$max_response_length \
-    trainer.logger='["console","wandb"]' \
+    trainer.logger='["console","tensorboard"]' \
     trainer.project_name=$project_name \
     trainer.experiment_name=$experiment_name \
     trainer.n_gpus_per_node=8 \

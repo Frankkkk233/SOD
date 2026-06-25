@@ -222,7 +222,7 @@ def compute_score(completion, test_cases, task=None, timeout=30, is_long_penalty
                     message = None
                     ## Add Sandbox Fusion API
                     metrics = check_correctness(
-                            sandbox_fusion_url="<your_sandbox_fusion_url>",
+                            sandbox_fusion_url="http://10.100.193.15:8080/run_code",
                             in_outs={'inputs':["prefix"],"outputs":["prefix"]},
                             generation=cur_solution,
                             timeout=timeout
@@ -251,6 +251,9 @@ def compute_score(completion, test_cases, task=None, timeout=30, is_long_penalty
                 else:
                     return  {"score": sum(unit_test_result)/len(unit_test_result), "acc": all(unit_test_result), "pred": solution}
 
+        except SyntaxError as e:
+            print(f"LiveCodeBench syntax error while parsing generated code: {e}")
+            return {"score": -1.0, "acc": False, "pred": None}
         except Exception as e:
             traceback.print_exc(10)
             return {"score": -1.0, "acc": False, "pred": None}
@@ -265,7 +268,10 @@ def compute_score(completion, test_cases, task=None, timeout=30, is_long_penalty
                 try:
                     solution = solution.replace("\\n", "\n").replace("\\t", "\t")
                     tree = ast.parse(solution)
-                except:
+                except SyntaxError as e:
+                    print(f"LiveCodeBench syntax error while parsing generated code: {e}")
+                    return {"score": -1.0, "acc": False, "pred": None}
+                except Exception:
                     traceback.print_exc(10)
                     return {"score": -1.0, "acc": False, "pred": None}
 
@@ -288,7 +294,7 @@ def compute_score(completion, test_cases, task=None, timeout=30, is_long_penalty
                 
             # Add Sandbox Fusion API
             metrics = check_correctness(
-                sandbox_fusion_url = "<your_sandbox_fusion_url>",
+                sandbox_fusion_url = "http://10.100.193.15:8080/run_code",
                 in_outs=json.loads(json.dumps(test_cases)),
                 generation=solution,
                 timeout=timeout,

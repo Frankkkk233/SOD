@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 import torch
 from omegaconf import ListConfig
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, get_worker_info
 from transformers import PreTrainedTokenizer
 
 from verl.utils import hf_tokenizer

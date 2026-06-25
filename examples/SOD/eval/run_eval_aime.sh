@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-set -x
+# set -x
 
 # ============================================================
 # Evaluation Script for SOD
@@ -8,7 +8,7 @@ set -x
 # ============================================================
 
 # ---- Model & Eval Set ----
-MODEL_PATH="${MODEL_PATH:-<Your_Model_Path>}"
+MODEL_PATH="${MODEL_PATH:-/mnt/cephfs/home/yuhuan.liu/repo/SOD/model/SOD-GRPO_teacher-4B}"
 
 # Optional readable tag in output directory name.
 MODEL_TAG="${MODEL_TAG:-$(basename "${MODEL_PATH}")}"
@@ -43,14 +43,14 @@ HDFS_ROOT="${HDFS_ROOT:-$PWD}"
 DATA_ROOT="${DATA_ROOT:-$PWD}"
 
 # ---- Evaluation Data Paths ----
-AIME_2024="${AIME_2024:-<Your_AIME2024_Eval_Data_Path>}"
-AIME_2025="${AIME_2025:-<Your_AIME2025_Eval_Data_Path>}"
+AIME_2024="${AIME_2024:-/mnt/cephfs/home/yuhuan.liu/repo/SOD/data/Open-AgentRL-Eval/aime2024/aime_2024_problems.parquet}"
+AIME_2025="${AIME_2025:-/mnt/cephfs/home/yuhuan.liu/repo/SOD/data/Open-AgentRL-Eval/aime2025/aime_2025_problems.parquet}"
 
 EVAL_FILES="['${AIME_2024}', '${AIME_2025}']"
 
 TOOL_CONFIG_PATH="${TOOL_CONFIG_PATH:-recipe/demystify/sandbox_fusion_tool_config.yaml}"
 PROJECT_NAME="${PROJECT_NAME:-sod_eval}"
-EXPERIMENT_NAME="${EXPERIMENT_NAME:-eval_${MODEL_TAG}_aime}"
+EXPERIMENT_NAME="${EXPERIMENT_NAME:-eval_${MODEL_TAG}_teacher_aime}"
 DEFAULT_LOCAL_DIR="${DEFAULT_LOCAL_DIR:-$DATA_ROOT/checkpoint/${EXPERIMENT_NAME}}"
 EVAL_DUMP_DIR="${EVAL_DUMP_DIR:-$DEFAULT_LOCAL_DIR/eval_generations}"
 
@@ -61,6 +61,7 @@ MAX_TURNS="${MAX_TURNS:-16}"
 MAX_PROMPT_LENGTH="${MAX_PROMPT_LENGTH:-4096}"
 MAX_RESPONSE_LENGTH="${MAX_RESPONSE_LENGTH:-20480}"
 N_RESP_PER_PROMPT_VAL="${N_RESP_PER_PROMPT_VAL:-32}"
+VAL_BATCH_SIZE="${VAL_BATCH_SIZE:-1}"
 
 GPU_MEMORY_UTIL="${GPU_MEMORY_UTIL:-0.75}"
 INFER_TP=4
@@ -86,6 +87,7 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${EVAL_FILES}" \
     data.return_raw_chat=True \
     data.train_batch_size=1 \
+    data.val_batch_size="${VAL_BATCH_SIZE}" \
     data.max_prompt_length="${MAX_PROMPT_LENGTH}" \
     data.max_response_length="${MAX_RESPONSE_LENGTH}" \
     data.filter_overlong_prompts=True \
@@ -97,12 +99,14 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.model.path="${MODEL_PATH}" \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.model.enable_gradient_checkpointing=True \
+    +actor_rollout_ref.actor.fsdp_config.model_dtype=bf16 \
     actor_rollout_ref.actor.use_dynamic_bsz=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=1 \
     actor_rollout_ref.actor.ppo_max_token_len_per_gpu="${ACTOR_MAX_TOKEN_LEN_PER_GPU}" \
     actor_rollout_ref.actor.ulysses_sequence_parallel_size="${TRAIN_SP}" \
     actor_rollout_ref.actor.fsdp_config.param_offload="${FSDP_OFFLOAD}" \
     actor_rollout_ref.actor.fsdp_config.optimizer_offload="${FSDP_OFFLOAD}" \
+    +actor_rollout_ref.ref.fsdp_config.model_dtype=bf16 \
     actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.mode=async \
     actor_rollout_ref.rollout.tensor_model_parallel_size="${INFER_TP}" \

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-set -x
+# set -x
 
 # ============================================================
 # Evaluation Script for SOD
@@ -8,7 +8,7 @@ set -x
 # ============================================================
 
 # ---- Model ----
-MODEL_PATH="${MODEL_PATH:-<Your_Model_Path>}"
+MODEL_PATH="${MODEL_PATH:-/mnt/cephfs_home_yuhuan.liu/repo/SOD/model/SOD-GRPO_teacher-4B}"
 
 # Optional readable tag in output directory name.
 MODEL_TAG="${MODEL_TAG:-$(basename "${MODEL_PATH}")}"
@@ -43,23 +43,63 @@ HDFS_ROOT="${HDFS_ROOT:-$PWD}"
 DATA_ROOT="${DATA_ROOT:-$PWD}"
 
 # ---- Evaluation Data Paths ----
-LIVECODEBENCH="${LIVECODEBENCH:-<Your_LiveCodeBench_Eval_Data_Path>}"
+LIVECODEBENCH="${LIVECODEBENCH:-/mnt/cephfs/home/yuhuan.liu/repo/SOD/data/Open-AgentRL-Eval/livecodebench-v6/lcb_v6_2502_2505.parquet}"
 
 EVAL_FILES="['${LIVECODEBENCH}']"
 
 TOOL_CONFIG_PATH="${TOOL_CONFIG_PATH:-recipe/demystify/sandbox_fusion_tool_config.yaml}"
 PROJECT_NAME="${PROJECT_NAME:-sod_eval}"
-EXPERIMENT_NAME="${EXPERIMENT_NAME:-eval_${MODEL_TAG}_livecodebench}"
+EXPERIMENT_NAME="${EXPERIMENT_NAME:-eval_${MODEL_TAG}_teacher_livecodebench}"
 DEFAULT_LOCAL_DIR="${DEFAULT_LOCAL_DIR:-$DATA_ROOT/checkpoint/${EXPERIMENT_NAME}}"
 EVAL_DUMP_DIR="${EVAL_DUMP_DIR:-$DEFAULT_LOCAL_DIR/eval_generations}"
 
 mkdir -p "${DEFAULT_LOCAL_DIR}" "${EVAL_DUMP_DIR}"
+
+# Work around vLLM/Transformers version skew that otherwise breaks vLLM
+# import/startup before evaluation reaches model generation.
+python3 - <<'PY'
+from pathlib import Path
+import site
+import sysconfig
+
+candidate_dirs = set(site.getsitepackages())
+user_site = site.getusersitepackages()
+if user_site:
+    candidate_dirs.add(user_site)
+for value in sysconfig.get_paths().values():
+    if value:
+        candidate_dirs.add(value)
+
+patches = {
+    "vllm/transformers_utils/configs/ovis.py": {
+        'AutoConfig.register("aimv2", AIMv2Config)': 'AutoConfig.register("aimv2", AIMv2Config, exist_ok=True)',
+    },
+    "vllm/transformers_utils/tokenizer.py": {
+        "tokenizer.all_special_tokens_extended)": 'getattr(tokenizer, "all_special_tokens_extended", tokenizer.all_special_tokens))',
+    },
+}
+
+for relative_path, replacements in patches.items():
+    for base in candidate_dirs:
+        path = Path(base) / relative_path
+        if not path.exists():
+            continue
+        text = path.read_text()
+        updated = text
+        for old, new in replacements.items():
+            updated = updated.replace(old, new)
+        if updated != text:
+            path.write_text(updated)
+            print(f"Patched vLLM compatibility issue: {path}")
+        break
+PY
 
 # ---- Evaluation Configuration ----
 MAX_TURNS="${MAX_TURNS:-16}"
 MAX_PROMPT_LENGTH="${MAX_PROMPT_LENGTH:-4096}"
 MAX_RESPONSE_LENGTH="${MAX_RESPONSE_LENGTH:-20480}"
 N_RESP_PER_PROMPT_VAL="${N_RESP_PER_PROMPT_VAL:-32}"
+VAL_BATCH_SIZE="${VAL_BATCH_SIZE:-1}"
 
 GPU_MEMORY_UTIL="${GPU_MEMORY_UTIL:-0.75}"
 INFER_TP=4
@@ -88,6 +128,7 @@ python3 -m verl.trainer.main_ppo \
     data.val_files="${EVAL_FILES}" \
     data.return_raw_chat=True \
     data.train_batch_size=1 \
+    data.val_batch_size="${VAL_BATCH_SIZE}" \
     data.max_prompt_length="${MAX_PROMPT_LENGTH}" \
     data.max_response_length="${MAX_RESPONSE_LENGTH}" \
     data.filter_overlong_prompts=True \
@@ -99,12 +140,14 @@ python3 -m verl.trainer.main_ppo \
     actor_rollout_ref.model.path="${MODEL_PATH}" \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.model.enable_gradient_checkpointing=True \
+    +actor_rollout_ref.actor.fsdp_config.model_dtype=bf16 \
     actor_rollout_ref.actor.use_dynamic_bsz=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=1 \
     actor_rollout_ref.actor.ppo_max_token_len_per_gpu="${ACTOR_MAX_TOKEN_LEN_PER_GPU}" \
     actor_rollout_ref.actor.ulysses_sequence_parallel_size="${TRAIN_SP}" \
     actor_rollout_ref.actor.fsdp_config.param_offload="${FSDP_OFFLOAD}" \
     actor_rollout_ref.actor.fsdp_config.optimizer_offload="${FSDP_OFFLOAD}" \
+    +actor_rollout_ref.ref.fsdp_config.model_dtype=bf16 \
     actor_rollout_ref.rollout.name=vllm \
     actor_rollout_ref.rollout.mode=async \
     actor_rollout_ref.rollout.tensor_model_parallel_size="${INFER_TP}" \
