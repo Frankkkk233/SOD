@@ -29,6 +29,38 @@ import ast
 import numpy as np
 from verl.utils.reward_score.sandbox_fusion.utils import check_correctness
 from typing import Optional
+from pathlib import Path
+
+try:
+    import yaml
+except Exception:  # pragma: no cover
+    yaml = None
+
+
+def _load_sandbox_fusion_url() -> str:
+    default_url = "http://10.100.193.18:8080/run_code"
+    tool_config_path = os.environ.get("TOOL_CONFIG_PATH")
+    if not tool_config_path:
+        return default_url
+
+    path = Path(tool_config_path)
+    if not path.is_file() or yaml is None:
+        return default_url
+
+    try:
+        data = yaml.safe_load(path.read_text()) or {}
+        tools = data.get("tools", [])
+        for tool in tools:
+            config = tool.get("config", {})
+            url = config.get("sandbox_fusion_url")
+            if url:
+                return url
+    except Exception:
+        return default_url
+    return default_url
+
+
+SANDBOX_FUSION_URL = _load_sandbox_fusion_url()
 
 IMPORT_PROMPT='''from typing import *
 
@@ -222,7 +254,7 @@ def compute_score(completion, test_cases, task=None, timeout=30, is_long_penalty
                     message = None
                     ## Add Sandbox Fusion API
                     metrics = check_correctness(
-                            sandbox_fusion_url="http://10.100.193.15:8080/run_code",
+                            sandbox_fusion_url=SANDBOX_FUSION_URL,
                             in_outs={'inputs':["prefix"],"outputs":["prefix"]},
                             generation=cur_solution,
                             timeout=timeout
@@ -294,7 +326,7 @@ def compute_score(completion, test_cases, task=None, timeout=30, is_long_penalty
                 
             # Add Sandbox Fusion API
             metrics = check_correctness(
-                sandbox_fusion_url = "http://10.100.193.15:8080/run_code",
+                sandbox_fusion_url=SANDBOX_FUSION_URL,
                 in_outs=json.loads(json.dumps(test_cases)),
                 generation=solution,
                 timeout=timeout,

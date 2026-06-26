@@ -1,10 +1,10 @@
 tools:
   - class_name: "recipe.demystify.reward.CustomSandboxFusionTool"
     config:
-      sandbox_fusion_url: "http://10.100.193.15:8080/run_code"
+      sandbox_fusion_url: "http://10.100.194.66:8080/run_code"
       num_workers: 32
       enable_global_rate_limit: true
-      rate_limit: 128 
+      rate_limit: 128
       default_timeout: 60
       default_language: "python"
       memory_limit_mb: 2048

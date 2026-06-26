@@ -29,11 +29,12 @@ student_model_path=${STUDENT_MODEL_PATH:-/mnt/cephfs/data/stable/models/Qwen/Qwe
 teacher_model_path=${TEACHER_MODEL_PATH:-/mnt/cephfs_home_yuhuan.liu/repo/SOD/model/SOD-GRPO_teacher-4B}
 
 # ---- Tool Config ----
-tool_config_path=${TOOL_CONFIG_PATH:-recipe/demystify/sandbox_fusion_tool_config.yaml}
+tool_config_path=${TOOL_CONFIG_PATH:-recipe/demystify/sandbox_fusion_tool_config_19318.yaml}
+export TOOL_CONFIG_PATH="$tool_config_path"
 
 # ---- Project Naming ----
 project_name=${PROJECT_NAME:-sod}
-experiment_name=${EXPERIMENT_NAME:-qwen3_1p7b_step_opd}
+experiment_name=${EXPERIMENT_NAME:-qwen3_1p7b_sod_print}
 export TENSORBOARD_DIR=/mnt/cephfs_processing/shared_tensorboard_log/yuhuan.liu/${project_name}/${experiment_name}
 
 default_local_dir=${DEFAULT_LOCAL_DIR:-./checkpoint/$experiment_name}
@@ -65,13 +66,15 @@ filter_groups_reward_std_threshold=0.0
 token_kl_reg_enable=true
 # Enable step-wise mode
 stepwise_enable=true
-grpo_enable=false
+grpo_enable=true
 # epsilon: numerical stability for d_k ratio computation (Eq. 7)
 stepwise_epsilon=1e-6
 # delta: upper bound offset, w_k <= 1 + delta (Eq. 7)
 stepwise_delta=0.2
 # opd_coef: global coefficient for the step-wise OPD term
 stepwise_opd_coef=1.0
+
+log_w=true
 # Legacy parameters (not used in stepwise mode, kept for compatibility)
 token_kl_gamma=1.0
 token_kl_beta_min=0.0
@@ -113,6 +116,7 @@ python3 -m verl.trainer.main_ppo \
     +algorithm.token_kl_reg.stepwise_delta=$stepwise_delta \
     +algorithm.token_kl_reg.stepwise_opd_coef=$stepwise_opd_coef \
     +algorithm.token_kl_reg.grpo_enable=$grpo_enable \
+    +algorithm.token_kl_reg.log_w=$log_w \
     data.train_files="$train_files" \
     data.val_files="$test_files" \
     data.return_raw_chat=True \

@@ -8,7 +8,7 @@ set -euo pipefail
 # ============================================================
 
 # ---- Model ----
-MODEL_PATH="${MODEL_PATH:-/mnt/cephfs_home_yuhuan.liu/repo/SOD/model/SOD-GRPO_teacher-4B}"
+MODEL_PATH="${MODEL_PATH:-/mnt/cephfs_home_yuhuan.liu/repo/SOD/model/step_opd_80}"
 
 # Optional readable tag in output directory name.
 MODEL_TAG="${MODEL_TAG:-$(basename "${MODEL_PATH}")}"

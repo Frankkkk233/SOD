@@ -534,6 +534,7 @@ class RayPPOTrainer:
         default_dir = getattr(self.config.trainer, "default_local_dir", "outputs")
         os.makedirs(default_dir, exist_ok=True)
         self.sample_log_path = os.path.join(default_dir, "rl_samples.jsonl")
+        self.stepwise_sample_log_path = os.path.join(default_dir, "rl_stepwise_samples.json")
 
         # if ref_in_actor is True, the reference policy will be actor without lora applied
         self.ref_in_actor = config.actor_rollout_ref.model.get("lora_rank", 0) > 0
@@ -875,6 +876,111 @@ class RayPPOTrainer:
                     f"avg_w_last={sum(all_w_last)/max(len(all_w_last),1):.6f}\n")
             f.write("\n\n")
 
+    def _record_stepwise_samples(
+        self,
+        batch: DataProto,
+        stepwise_log_info: list,
+        epsilon: float,
+        delta: float,
+        opd_coef: float,
+        max_cases: int = 10,
+    ):
+        """Record up to max_cases random responses with at least 3 tool calls and their step-wise weights."""
+        if len(batch) == 0:
+            return
+
+        try:
+            extra_infos = batch.non_tensor_batch.get("extra_info")
+            candidate_indices = [
+                idx
+                for idx in range(min(len(stepwise_log_info), len(batch)))
+                if extra_infos is not None
+                and isinstance(extra_infos[idx], dict)
+                and int(extra_infos[idx].get("num_tool_calls", 0) or 0) >= 3
+            ]
+            if not candidate_indices:
+                return
+
+            random.shuffle(candidate_indices)
+            candidate_indices = candidate_indices[:max_cases]
+
+            uid_arr = batch.non_tensor_batch.get("uid")
+            uid_list = uid_arr.tolist() if hasattr(uid_arr, "tolist") else list(uid_arr) if uid_arr is not None else None
+
+            samples = []
+            for i in candidate_indices:
+                prompt = batch.batch["prompts"][i]
+                response = batch.batch["responses"][i]
+                mask = batch.batch["response_mask"][i]
+                inp = batch.batch["input_ids"][i]
+                attn = batch.batch["attention_mask"][i]
+                info = stepwise_log_info[i]
+
+                prompt_len = int(attn[: prompt.shape[-1]].sum().item())
+                valid_len = int(attn.sum().item())
+                response_attn = attn[prompt.shape[-1] :]
+                response_valid_len = int(response_attn.sum().item()) if response_attn.numel() > 0 else int(mask.sum().item())
+
+                steps = []
+                d_values = info.get("d_values", [])
+                w_values = info.get("w_values", [])
+                n_tokens_per_step = info.get("n_tokens_per_step", [])
+                boundaries = info.get("boundaries", [])
+                for k, (start, end) in enumerate(boundaries):
+                    if k == 0:
+                        ratio = None
+                    else:
+                        ratio = (float(d_values[k - 1]) + epsilon) / (float(d_values[k]) + epsilon)
+                    w_k = float(w_values[k])
+                    steps.append(
+                        {
+                            "step_index": k + 1,
+                            "d_k": float(d_values[k]),
+                            "ratio": ratio,
+                            "w_k": w_k,
+                            "opd_coef_times_w_k": opd_coef * w_k,
+                            "n_tokens": int(n_tokens_per_step[k]),
+                            "span": [int(start), int(end)],
+                            "response_text": self.tokenizer.decode(response[int(start) : int(end)], skip_special_tokens=False),
+                        }
+                    )
+
+                samples.append(
+                    {
+                        "index": int(i),
+                        "uid": uid_list[i] if uid_list else f"sample_{i}",
+                        "prompt_text": self.tokenizer.decode(prompt[-prompt_len:], skip_special_tokens=False),
+                        "response_text": self.tokenizer.decode(
+                            response[:response_valid_len], skip_special_tokens=False
+                        ),
+                        "full_text": self.tokenizer.decode(inp[:valid_len], skip_special_tokens=False),
+                        "tool_info": (
+                            extra_infos[i] if extra_infos is not None and isinstance(extra_infos[i], dict) else None
+                        ),
+                        "n_steps": int(info.get("n_steps", 0)),
+                        "steps": steps,
+                    }
+                )
+
+            record = {
+                "global_step": self.global_steps,
+                "epsilon": epsilon,
+                "delta": delta,
+                "opd_coef": opd_coef,
+                "samples": samples,
+            }
+            records = []
+            if os.path.exists(self.stepwise_sample_log_path):
+                with open(self.stepwise_sample_log_path, "r", encoding="utf-8") as f:
+                    records = json.load(f)
+                if not isinstance(records, list):
+                    records = []
+            records.append(record)
+            with open(self.stepwise_sample_log_path, "w", encoding="utf-8") as f:
+                json.dump(records, f, ensure_ascii=False, default=_json_default, indent=2)
+        except Exception as exc:
+            print(f"Warning: failed to record stepwise sample trace: {exc}")
+
     def _apply_token_kl_regularizer(self, batch: DataProto, cfg) -> DataProto:
         if cfg is None or not getattr(cfg, "enable", False):
             return batch
@@ -909,6 +1015,8 @@ class RayPPOTrainer:
 
             # ---- Write step-wise weights log ----
             self._write_stepwise_log(stepwise_log_info, epsilon, delta, opd_coef)
+            if bool(getattr(cfg, "log_w", False)):
+                self._record_stepwise_samples(batch, stepwise_log_info, epsilon, delta, opd_coef, max_cases=10)
 
             # Weighted OPD signal: w_k * (ref_log_prob - old_log_probs) per token
             weighted_opd = opd_coef * stepwise_weights * raw_local_adv

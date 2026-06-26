@@ -73,6 +73,7 @@ class TokenKLRegConfig(BaseConfig):
     stepwise_delta: float = 0.5
     stepwise_opd_coef: float = 1.0
     grpo_enable: bool = True
+    log_w: bool = False
 
 
 @dataclass
